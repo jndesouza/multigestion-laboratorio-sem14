@@ -1,0 +1,6 @@
+{
+  "name": "MultiGestión – Laboratorio Semana 14",
+  "description": "Plataforma integral full stack de gestión empresarial en español (Farmacia, Ropa de Verano, Ferretería y Hamburguesería) con pruebas de caja blanca, caja negra y pipeline DevOps CI/CD.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

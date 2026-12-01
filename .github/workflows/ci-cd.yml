@@ -1,0 +1,136 @@
+name: MultiGestión CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      deploy_production:
+        description: 'Confirmar despliegue manual a Producción (Cloud Run)'
+        type: boolean
+        default: true
+
+env:
+  NODE_VERSION: '22'
+  REGION: us-central1
+  SERVICE_STAGING: multigestion-staging
+  SERVICE_PRODUCTION: multigestion-prod
+
+jobs:
+  ci:
+    name: Integración Continua (Lint, Pruebas, Cobertura y Build)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar código fuente
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Instalar dependencias de forma determinista
+        run: npm ci
+
+      - name: Análisis estático de código (TypeScript)
+        run: npm run lint
+
+      - name: Pruebas unitarias de caja blanca y reporte de cobertura (Vitest)
+        run: npm run test:coverage
+
+      - name: Generar build de producción
+        run: npm run build
+
+      - name: Instalar navegador Chromium para Playwright
+        run: npx playwright install chromium --with-deps
+
+      - name: Pruebas de caja negra E2E (Playwright)
+        env:
+          PORT: '3000'
+          DATA_FILE: '/tmp/multigestion-ci-test.json'
+        run: npm run test:e2e
+
+      - name: Publicar artefactos de build, cobertura y reportes (Entrega Continua)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: multigestion-artefactos-${{ github.run_number }}
+          path: |
+            dist/
+            coverage/
+            reports/
+            playwright-report/
+          retention-days: 14
+
+  deploy-staging:
+    name: Despliegue Continuo a Staging (Cloud Run)
+    needs: ci
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: staging
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Descargar código fuente
+        uses: actions/checkout@v4
+
+      - name: Autenticación con Google Cloud (Workload Identity)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Configurar Google Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Construir y publicar imagen Docker en Artifact Registry
+        run: |
+          gcloud builds submit \
+            --tag "${{ env.REGION }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/multigestion/app:${{ github.sha }}"
+
+      - name: Desplegar automáticamente en Cloud Run (Staging)
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: ${{ env.SERVICE_STAGING }}
+          region: ${{ env.REGION }}
+          image: ${{ env.REGION }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/multigestion/app:${{ github.sha }}
+          flags: '--allow-unauthenticated --port=3000 --set-env-vars=NODE_ENV=production'
+
+  deploy-production:
+    name: Entrega Continua Manual a Producción (Cloud Run)
+    needs: ci
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_production == true
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Descargar código fuente
+        uses: actions/checkout@v4
+
+      - name: Autenticación con Google Cloud (Workload Identity)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Configurar Google Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Construir imagen de producción
+        run: |
+          gcloud builds submit \
+            --tag "${{ env.REGION }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/multigestion/app:prod-${{ github.sha }}"
+
+      - name: Desplegar en Cloud Run (Producción)
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: ${{ env.SERVICE_PRODUCTION }}
+          region: ${{ env.REGION }}
+          image: ${{ env.REGION }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/multigestion/app:prod-${{ github.sha }}
+          flags: '--allow-unauthenticated --port=3000 --set-env-vars=NODE_ENV=production'
