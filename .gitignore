@@ -2,7 +2,13 @@ node_modules/
 build/
 dist/
 coverage/
+reports/
+playwright-report/
+test-results/
+.playwright-cli/
+data/
 .DS_Store
 *.log
 .env*
 !.env.example
+!package-lock.json
